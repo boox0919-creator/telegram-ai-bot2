@@ -1,33 +1,84 @@
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 import os
 import requests
+from telegram.ext import Updater, CommandHandler, MessageHandler, Filters
 
+# ====== ENV VARIABLES ======
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-def ask_ai(text):
-    url = f"https://generativelanguage.googleapis.com/v1/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
+# ====== SIMPLE CACHE ======
+cache = {}
 
-    payload = {"contents": [{"parts": [{"text": text}]}]}
+# ====== GEMINI FUNCTION ======
+def get_gemini_response(user_text):
+    if user_text in cache:
+        return cache[user_text]
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
+
+    headers = {
+        "Content-Type": "application/json"
+    }
+
+    data = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": user_text}
+                ]
+            }
+        ]
+    }
 
     try:
-        r = requests.post(url, json=payload, timeout=20)
-        data = r.json()
-        return data["candidates"][0]["content"]["parts"][0]["text"]
-    except:
-        return "⚠️ خطأ في الذكاء الاصطناعي"
+        response = requests.post(url, headers=headers, json=data, timeout=10)
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🤖 البوت يعمل الآن")
+        if response.status_code != 200:
+            return "❌ حدث خطأ في الاتصال بـ Gemini API"
 
-async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    reply = ask_ai(update.message.text)
-    await update.message.reply_text(reply)
+        result = response.json()
 
-app = Application.builder().token(TELEGRAM_TOKEN).build()
+        text = result["candidates"][0]["content"]["parts"][0]["text"]
 
-app.add_handler(CommandHandler("start", start))
-app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle))
+        # cache result
+        cache[user_text] = text
 
-app.run_polling()
+        return text
+
+    except Exception:
+        return "⚠️ حصل خطأ غير متوقع، حاول مرة أخرى"
+
+# ====== COMMAND HANDLERS ======
+def start(update, context):
+    update.message.reply_text("🚀 البوت شغال! أرسل أي رسالة وسأرد عليك.")
+
+# ====== MESSAGE HANDLER ======
+def handle_message(update, context):
+    user_text = update.message.text
+
+    # instant feedback
+    msg = update.message.reply_text("⏳ جاري الرد...")
+
+    reply = get_gemini_response(user_text)
+
+    # edit previous message instead of sending new
+    msg.edit_text(reply)
+
+# ====== MAIN ======
+def main():
+    if not TELEGRAM_TOKEN or not GEMINI_API_KEY:
+        print("❌ تأكد من إعداد المتغيرات البيئية")
+        return
+
+    updater = Updater(TELEGRAM_TOKEN, use_context=True)
+    dp = updater.dispatcher
+
+    dp.add_handler(CommandHandler("start", start))
+    dp.add_handler(MessageHandler(Filters.text & ~Filters.command, handle_message))
+
+    print("✅ Bot Started...")
+    updater.start_polling()
+    updater.idle()
+
+if __name__ == "__main__":
+    main()
